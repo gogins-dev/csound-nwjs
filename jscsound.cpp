@@ -15,6 +15,9 @@
 #undef Null
 #endif
 
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <csound.h>
 #include <csound_threaded.hpp>
 #include <cstdlib>
@@ -22,8 +25,10 @@
 #include <ios>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <napi.h>
 #include <string>
+#include <thread>
 #include <uv.h>
 #include <vector>
 
@@ -37,13 +42,63 @@
 
 static csound::CsoundProducer csound_;
 static Napi::FunctionReference persistent_message_callback;
+static Napi::FunctionReference persistent_performance_ended_callback;
 static concurrent_queue<char *> csound_messages_queue;
 static uv_async_t uv_csound_message_async;
+static uv_async_t uv_performance_ended_async;
+static std::atomic<bool> paused_{false};
+// Heap-allocated so they outlive static CsoundProducer destruction.
+static std::mutex &pause_mutex_ = *new std::mutex;
+static std::condition_variable &pause_cv_ = *new std::condition_variable;
+static std::atomic<int> performance_watch_generation_{0};
 
 static void message_(const char *text) {
     //std::fprintf(stderr, text, "");
     csound_messages_queue.push(strdup(text));
     uv_async_send(&uv_csound_message_async);
+}
+
+static void unpause_()
+{
+    {
+        std::lock_guard<std::mutex> lock(pause_mutex_);
+        paused_ = false;
+    }
+    pause_cv_.notify_all();
+}
+
+/**
+ * kperiod callback: while paused, sleep here so PerformKsmps is not called.
+ * Stop sets keep_running false; that must wake this wait or Join hangs.
+ */
+static void kperiod_pause_(CSOUND * /*csound*/, void * /*user_data*/)
+{
+    std::unique_lock<std::mutex> lock(pause_mutex_);
+    pause_cv_.wait(lock, [] {
+        return !paused_.load() || !csound_.IsPlaying();
+    });
+}
+
+static void start_performance_end_watch_()
+{
+    const int generation = ++performance_watch_generation_;
+    std::thread([generation] {
+        for (int i = 0; i < 200 && generation == performance_watch_generation_.load(); ++i) {
+            if (csound_.IsPlaying()) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        if (generation != performance_watch_generation_.load() || !csound_.IsPlaying()) {
+            return;
+        }
+        while (generation == performance_watch_generation_.load() && csound_.IsPlaying()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        if (generation == performance_watch_generation_.load() && !csound_.IsPlaying()) {
+            uv_async_send(&uv_performance_ended_async);
+        }
+    }).detach();
 }
 
 /**
@@ -106,6 +161,7 @@ static int cleanup_()
 Napi::Number Cleanup(const Napi::CallbackInfo &info) {
     message_("Info: jscsound: Cleanup.\n");
     Napi::Env env = info.Env();
+    unpause_();
     int result = cleanup_();
     return Napi::Number::New(env, result);
 }
@@ -122,6 +178,14 @@ Napi::Number CompileCsdText(const Napi::CallbackInfo &info) {
     std::string csd = info[0].As<Napi::String>().Utf8Value();
     int result = compile_csd_text_(csd.c_str());
     return Napi::Number::New(env, result);
+}
+
+/**
+ * Browser-style name: compile CSD text. Existing compileCsd still compiles a
+ * filename; existing compileCsdText is unchanged.
+ */
+Napi::Number CompileCSD(const Napi::CallbackInfo &info) {
+    return CompileCsdText(info);
 }
 
 Napi::Number CompileOrc(const Napi::CallbackInfo &info) {
@@ -244,13 +308,17 @@ void Message(const Napi::CallbackInfo &info) {
 Napi::Number Perform(const Napi::CallbackInfo &info) {
     message_("Info: jscsound: Perform.\n");
     Napi::Env env = info.Env();
+    unpause_();
     int result = csound_.Perform();
+    start_performance_end_watch_();
     return Napi::Number::New(env, result);
 }
 
 Napi::Number PerformAndPostProcess(const Napi::CallbackInfo &info) {
     Napi::Env env = info.Env();
+    unpause_();
     int result = csound_.PerformAndPostProcess();
+    start_performance_end_watch_();
     return Napi::Number::New(env, result);
 }
 
@@ -263,6 +331,7 @@ Napi::Number ReadScore(const Napi::CallbackInfo &info) {
 
 void Reset(const Napi::CallbackInfo &info) {
     message_("Info: jscsound: Reset.\n");
+    unpause_();
     csound_.Reset();
 }
 
@@ -307,6 +376,23 @@ void SetMessageCallback(const Napi::CallbackInfo &info) {
     persistent_message_callback.SuppressDestruct();
 }
 
+void SetPerformanceEndedCallback(const Napi::CallbackInfo &info) {
+    Napi::Function callback = info[0].As<Napi::Function>();
+    persistent_performance_ended_callback = Napi::Persistent(callback);
+    persistent_performance_ended_callback.SuppressDestruct();
+}
+
+void Pause(const Napi::CallbackInfo &info) {
+    (void) info;
+    std::lock_guard<std::mutex> lock(pause_mutex_);
+    paused_ = true;
+}
+
+void Resume(const Napi::CallbackInfo &info) {
+    (void) info;
+    unpause_();
+}
+
 void SetMetadata(const Napi::CallbackInfo &info) {
     std::string tag = info[0].As<Napi::String>().Utf8Value();
     std::string value = info[1].As<Napi::String>().Utf8Value();
@@ -339,9 +425,11 @@ void SetStringChannel(const Napi::CallbackInfo &info) {
 Napi::Number Start(const Napi::CallbackInfo &info) {
     message_("Info: jscsound: Start.\n");
     Napi::Env env = info.Env();
+    unpause_();
     int result = csound_.Start();
     if (result == -1) {
         message_("Warning: jscsound: Still playing? Try stopping and restarting.\n");
+        unpause_();
         csound_.Stop();
         csound_.Join();
         result = csound_.Start();
@@ -351,6 +439,7 @@ Napi::Number Start(const Napi::CallbackInfo &info) {
 
 void Stop(const Napi::CallbackInfo &info) {
     message_("Info: jscsound: Stop.\n");
+    unpause_();
     csound_.Stop();
     csound_.Join();
 }
@@ -367,19 +456,38 @@ void uv_csound_message_callback(uv_async_t *handle)
     }
 }
 
+void uv_performance_ended_callback(uv_async_t *handle)
+{
+    (void) handle;
+    if (persistent_performance_ended_callback.IsEmpty()) {
+        return;
+    }
+    Napi::Env env = persistent_performance_ended_callback.Env();
+    Napi::HandleScope handle_scope(env);
+    persistent_performance_ended_callback.Call({});
+}
+
 void on_exit()
 {
     message_("Info: jscsound: on_exit\n");
+    ++performance_watch_generation_;
+    unpause_();
+    csound_.Stop();
+    csound_.Join();
     uv_close((uv_handle_t *)&uv_csound_message_async, 0);
+    uv_close((uv_handle_t *)&uv_performance_ended_async, 0);
 }
 
 Napi::Object Initialize(Napi::Env env, Napi::Object exports) {
     std::fprintf(stderr, "Initializing csound.node...\n");
     uv_async_init(uv_default_loop(), &uv_csound_message_async, uv_csound_message_callback);
+    uv_async_init(uv_default_loop(), &uv_performance_ended_async, uv_performance_ended_callback);
+    uv_unref((uv_handle_t *)&uv_performance_ended_async);
     std::atexit(&on_exit);  
     // Wormy logic...
     csoundSetDefaultMessageCallback(csoundMessageCallback_);
     csound_.SetMessageCallback(csoundMessageCallback_);
+    csound_.SetKperiodCallback(kperiod_pause_, nullptr);
     exports.Set(Napi::String::New(env, "Cleanup"),
                 Napi::Function::New(env, Cleanup));
     exports.Set(Napi::String::New(env, "cleanup"),
@@ -392,6 +500,10 @@ Napi::Object Initialize(Napi::Env env, Napi::Object exports) {
                 Napi::Function::New(env, CompileCsdText));
     exports.Set(Napi::String::New(env, "compileCsdText"),
                 Napi::Function::New(env, CompileCsdText));
+    exports.Set(Napi::String::New(env, "CompileCSD"),
+                Napi::Function::New(env, CompileCSD));
+    exports.Set(Napi::String::New(env, "compileCSD"),
+                Napi::Function::New(env, CompileCSD));
     exports.Set(Napi::String::New(env, "CompileOrc"),
                 Napi::Function::New(env, CompileOrc));
     exports.Set(Napi::String::New(env, "compileOrc"),
@@ -448,6 +560,10 @@ Napi::Object Initialize(Napi::Env env, Napi::Object exports) {
                 Napi::Function::New(env, Message));
     exports.Set(Napi::String::New(env, "message"),
                 Napi::Function::New(env, Message));
+    exports.Set(Napi::String::New(env, "Pause"),
+                Napi::Function::New(env, Pause));
+    exports.Set(Napi::String::New(env, "pause"),
+                Napi::Function::New(env, Pause));
     exports.Set(Napi::String::New(env, "Perform"),
                 Napi::Function::New(env, Perform));
     exports.Set(Napi::String::New(env, "perform"),
@@ -464,6 +580,10 @@ Napi::Object Initialize(Napi::Env env, Napi::Object exports) {
                 Napi::Function::New(env, Reset));
     exports.Set(Napi::String::New(env, "reset"),
                 Napi::Function::New(env, Reset));
+    exports.Set(Napi::String::New(env, "Resume"),
+                Napi::Function::New(env, Resume));
+    exports.Set(Napi::String::New(env, "resume"),
+                Napi::Function::New(env, Resume));
     exports.Set(Napi::String::New(env, "RewindScore"),
                 Napi::Function::New(env, RewindScore));
     exports.Set(Napi::String::New(env, "rewindScore"),
@@ -484,6 +604,10 @@ Napi::Object Initialize(Napi::Env env, Napi::Object exports) {
                 Napi::Function::New(env, SetMessageCallback));
     exports.Set(Napi::String::New(env, "setMessageCallback"),
                 Napi::Function::New(env, SetMessageCallback));
+    exports.Set(Napi::String::New(env, "SetPerformanceEndedCallback"),
+                Napi::Function::New(env, SetPerformanceEndedCallback));
+    exports.Set(Napi::String::New(env, "setPerformanceEndedCallback"),
+                Napi::Function::New(env, SetPerformanceEndedCallback));
     exports.Set(Napi::String::New(env, "SetMetadata"),
                 Napi::Function::New(env, SetMetadata));
     exports.Set(Napi::String::New(env, "setMetadata"),
