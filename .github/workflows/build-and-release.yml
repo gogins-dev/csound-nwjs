@@ -1,6 +1,6 @@
 # Build csound.node on GitHub-hosted runners (same ingredients as ./rebuild.bash locally:
 # Csound 7, vendored csound-ac headers refreshed from GitHub, cmake-js + node-addon-api).
-# CsoundAC composition is wasm (CsoundAC.js/.wasm from csound-wasm), not native libCsoundAC.
+# CsoundAC composition is wasm (CsoundAC.js/.wasm from csound-ac-wasm), not native libCsoundAC.
 #
 # On version tags (v*), matrix build artifacts are published to the GitHub release.
 

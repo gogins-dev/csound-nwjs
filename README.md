@@ -56,7 +56,7 @@ graphics, and much more. For a full list of capabilities currently implemented
 in HTML5, see [this HTML5 test page](https://html5test.com/).
 
 In addition, the Csound API in csound.node is compatible with the Csound API 
-defined in [csound-wasm](https://github.com/gogins/csound-wasm) and 
+defined in [csound-ac-wasm](https://github.com/gogins/csound-ac-wasm) and 
 used by [cloud-5](https://github.com/gogins/cloud-5). Therefore, many pieces 
 can be rendered in either environment, although csound.node does afford 
 additional capabilities such as accessing the local filesystem, loading plugin 
@@ -65,7 +65,7 @@ opcodes, and running somewhat faster.
 **CsoundAC** (algorithmic composition: ChordSpace, scores, PITV, etc.) is 
 **not** linked into `csound.node` on **macOS, Linux, or Windows**. NW.js 
 applications load it from WebAssembly (`CsoundAC.js` and `CsoundAC.wasm` from 
-[csound-wasm](https://github.com/gogins/csound-wasm)), as `csound_loader.js` does 
+[csound-ac-wasm](https://github.com/gogins/csound-ac-wasm)), as `csound_loader.js` does 
 via `createCsoundAC()`. Ship those wasm files next to your HTML on every platform 
 (as cloud-5 does). `csound.node` uses only header-only helpers from csound-ac 
 (`csound_threaded.hpp`, `CsoundProducer.hpp`), vendored under `vendor/csound-ac/` 
@@ -148,7 +148,7 @@ NODE_PATH=/usr/local/lib
 7. Execute `./rebuild.bash` (or `.\rebuild.ps1` on Windows).
 
 For **CsoundAC** in your NW.js app, copy `CsoundAC.js`, `CsoundAC.wasm`, and 
-related loader scripts from a [csound-wasm](https://github.com/gogins/csound-wasm) 
+related loader scripts from a [csound-ac-wasm](https://github.com/gogins/csound-ac-wasm) 
 build into your application directory (see cloud-5).
 
 ## Testing

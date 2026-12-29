@@ -24,7 +24,7 @@ message(STATUS "CMAKE_HOST_SYSTEM_NAME: ${CMAKE_HOST_SYSTEM_NAME}")
 # we try to download csound-ac head and replace that copy when the download
 # succeeds.
 #
-# CsoundAC composition (ChordSpace, scores, etc.) is wasm-only (csound-wasm) on
+# CsoundAC composition (ChordSpace, scores, etc.) is wasm-only (csound-ac-wasm) on
 # macOS, Linux, and Windows. csound.node never links libCsoundAC on any platform;
 # it uses only header-only csound-ac helpers under vendor/csound-ac/. Those
 # headers are vendored in git and refreshed from csound-ac master on every
