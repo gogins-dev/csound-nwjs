@@ -153,6 +153,9 @@ jobs:
             (Join-Path $P "bin\csound.exe")
           ) | Where-Object { Test-Path $_ } | Select-Object -First 1
           $lib = @(
+            (Join-Path $P "lib64\csound7_64.lib"),
+            (Join-Path $P "lib\csound7_64.lib"),
+            (Join-Path $P "lib64\csound64.lib"),
             (Join-Path $P "lib\csound64.lib"),
             (Join-Path $P "lib\csound.lib")
           ) | Where-Object { Test-Path $_ } | Select-Object -First 1
