@@ -1,0 +1,57 @@
+# GitHub sometimes cancels a macOS job that never received a hosted runner.
+# Re-run those jobs so a capacity miss does not leave the build unfinished.
+
+name: rerun-unacquired-macos
+
+on:
+  workflow_run:
+    workflows: [build-and-release]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  rerun:
+    if: >
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.run_attempt < 5
+    runs-on: ubuntu-latest
+    steps:
+      - name: Re-run macOS jobs that never acquired a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          jobs_json="$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/jobs")"
+          unacquired="$(
+            printf '%s' "${jobs_json}" | jq -r '
+              .jobs[]
+              | select(.name == "macOS")
+              | select(.conclusion == "cancelled")
+              | select((.runner_id // 0) == 0)
+              | .id
+            '
+          )"
+          if [[ -z "${unacquired}" ]]; then
+            echo "No unacquired macOS job to re-run."
+            exit 0
+          fi
+          failed_other="$(
+            printf '%s' "${jobs_json}" | jq -r '
+              .jobs[]
+              | select(.name != "macOS")
+              | select(.conclusion == "failure")
+              | .name
+            '
+          )"
+          if [[ -n "${failed_other}" ]]; then
+            echo "Other jobs failed; leaving the run alone:"
+            printf '%s\n' "${failed_other}"
+            exit 0
+          fi
+          echo "Re-running failed jobs for run ${RUN_ID}."
+          gh run rerun "${RUN_ID}" --repo "${REPO}" --failed

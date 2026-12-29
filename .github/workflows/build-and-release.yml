@@ -40,7 +40,7 @@ jobs:
 
           - name: macOS
             os_name: macos
-            runner: macos-26-intel
+            runner: macos-26
             artifact_name: csound-macos.node
 
           - name: Windows
