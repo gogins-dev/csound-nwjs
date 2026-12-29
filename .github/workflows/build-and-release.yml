@@ -74,8 +74,11 @@ jobs:
 
       - name: Install dependencies (macOS)
         if: matrix.os_name == 'macos'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_ANALYTICS: "1"
         run: |
-          brew update
           brew install cmake ninja swig boost eigen libsndfile portaudio \
             bison flex doxygen graphviz python@3.12 ccache
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
